@@ -1,0 +1,46 @@
+{
+  "id": "013-scheduled-transfer",
+  "version": 1,
+  "title": "예약 이체",
+  "app": {
+    "instances": 2,
+    "cpus": 0.5,
+    "memory_mb": 384,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 120
+  },
+  "parts": [
+    {
+      "name": "db",
+      "kind": "postgres",
+      "image": "postgres:17-alpine",
+      "cpus": 0.5,
+      "memory_mb": 512
+    }
+  ],
+  "stubs": [
+    {
+      "name": "bank",
+      "title": "은행",
+      "port": 9001
+    }
+  ],
+  "request_timeout_ms": 3000,
+  "max_in_flight": 4000,
+  "rules": [
+    {"id": "R1", "text": "모든 요청에 설계서에 적힌 형식으로 답한다. 은행에 보내는 값은 받은 그대로다"},
+    {"id": "R2", "text": "정한 시각보다 먼저 보내지 않는다"},
+    {"id": "R3", "text": "정한 시각부터 3초 안에 보낸다. 은행이 정상이 아니던 시간은 빼고 센다. 서버가 갑자기 꺼졌다 켜진 경우에는 다시 준비된 뒤 10초 안이면 된다"},
+    {"id": "R4", "text": "한 이체는 한 번만 보낸다"},
+    {"id": "R5", "text": "취소와 조회의 답은 은행의 기록과 같다. CANCELLED 로 답한 이체는 보내지 않는다. 정한 시각이 되기 전의 취소는 받아들인다"},
+    {"id": "R6", "text": "한 계좌에서 나가는 이체는 정한 시각이 이른 것부터 하나씩 보낸다. 은행이 앞 이체를 처리하기 전에는 같은 계좌의 다음 이체를 보내지 않는다"}
+  ],
+  "levels": [
+    { "level": 1, "rate": 30, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "crowd": 60, "silent_sec": 0, "down_sec": 0, "crash": 0 } },
+    { "level": 2, "rate": 60, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "crowd": 120, "silent_sec": 2, "down_sec": 0, "crash": 0 } },
+    { "level": 3, "rate": 120, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "crowd": 240, "silent_sec": 2, "down_sec": 2, "crash": 0 } },
+    { "level": 4, "rate": 200, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "crowd": 400, "silent_sec": 2, "down_sec": 2, "crash": 1 } },
+    { "level": 5, "rate": 300, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "crowd": 600, "silent_sec": 2, "down_sec": 2, "crash": 1 } }
+  ]
+}

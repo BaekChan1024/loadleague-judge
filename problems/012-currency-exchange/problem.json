@@ -1,0 +1,50 @@
+{
+  "id": "012-currency-exchange",
+  "version": 1,
+  "title": "환전",
+  "app": {
+    "instances": 2,
+    "cpus": 0.5,
+    "memory_mb": 384,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 120
+  },
+  "parts": [
+    {
+      "name": "db",
+      "kind": "postgres",
+      "image": "postgres:17-alpine",
+      "cpus": 0.5,
+      "memory_mb": 512
+    }
+  ],
+  "stubs": [
+    {
+      "name": "krw-bank",
+      "title": "원화 계좌 서비스",
+      "port": 9001
+    },
+    {
+      "name": "usd-bank",
+      "title": "외화 계좌 서비스",
+      "port": 9002
+    }
+  ],
+  "request_timeout_ms": 3000,
+  "max_in_flight": 4000,
+  "rules": [
+    {"id": "R1", "text": "모든 요청에 설계서에 적힌 형식으로 답한다. 두 계좌 서비스에 보내는 값은 받은 그대로다"},
+    {"id": "R2", "text": "받은 환전은 5초 안에 끝난다. 두 계좌 서비스 가운데 하나라도 정상이 아니던 시간은 빼고 센다. 서버가 갑자기 꺼졌다 켜진 경우에는 다시 준비된 뒤 10초 안이면 된다"},
+    {"id": "R3", "text": "한쪽만 된 환전을 남기지 않는다. 원화가 빠진 환전에는 달러가 들어가 있고, 원화가 빠지지 않았거나 돌려준 환전에는 달러가 들어가 있지 않다"},
+    {"id": "R4", "text": "외화 계좌 서비스가 거절하지 않은 환전의 원화를 돌려주지 않는다"},
+    {"id": "R5", "text": "조회는 두 계좌 서비스의 기록과 같다. 한번 DONE 이나 FAILED 로 답한 환전은 바뀌지 않는다"}
+  ],
+  "levels": [
+    { "level": 1, "rate": 30, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "krw_silent_sec": 0, "krw_slow_sec": 0, "krw_down_sec": 0, "usd_silent_sec": 2, "usd_down_sec": 0, "crash": 0 } },
+    { "level": 2, "rate": 60, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "krw_silent_sec": 2, "krw_slow_sec": 0, "krw_down_sec": 0, "usd_silent_sec": 2, "usd_down_sec": 0, "crash": 0 } },
+    { "level": 3, "rate": 120, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "krw_silent_sec": 2, "krw_slow_sec": 0, "krw_down_sec": 2, "usd_silent_sec": 2, "usd_down_sec": 4, "crash": 0 } },
+    { "level": 4, "rate": 240, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "krw_silent_sec": 2, "krw_slow_sec": 0, "krw_down_sec": 2, "usd_silent_sec": 2, "usd_down_sec": 4, "crash": 1 } },
+    { "level": 5, "rate": 360, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "krw_silent_sec": 2, "krw_slow_sec": 3, "krw_down_sec": 2, "usd_silent_sec": 2, "usd_down_sec": 4, "crash": 1 } }
+  ]
+}

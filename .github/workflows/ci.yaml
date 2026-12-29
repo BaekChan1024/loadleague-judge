@@ -106,8 +106,8 @@ jobs:
           PY
 
   # 나머지 문제들도 README 대로 해 본다: 출발용 서버를 이미지로 만들고 1단계를 채점해, 끝까지 돌고 결과 파일이 제대로 나오는지 본다.
-  # 채점기가 바깥 서비스를 흉내 내는 문제(009, 010, 011)에서는 그 서비스와 서버가 리눅스에서도 이어지는지를 함께 본다.
-  # 문제가 열이라 시간이 든다. main 이 아닌 브랜치에 올렸을 때와 PR, 손으로 돌릴 때만 돈다. main 에 합쳐진 뒤에는 다시 돌지 않는다.
+  # 채점기가 바깥 서비스를 흉내 내는 문제(problem.json 에 stubs 가 있는 것)에서는 그 서비스와 서버가 리눅스에서도 이어지는지를 함께 본다.
+  # 문제가 여럿이라 시간이 든다. main 이 아닌 브랜치에 올렸을 때와 PR, 손으로 돌릴 때만 돈다. main 에 합쳐진 뒤에는 다시 돌지 않는다.
   problems:
     if: github.event_name != 'push' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -126,6 +126,9 @@ jobs:
           - 009-cache
           - 010-payment-relay
           - 011-order-events
+          - 012-currency-exchange
+          - 013-scheduled-transfer
+          - 014-shuffled-events
     steps:
       - uses: actions/checkout@v4
       - name: Starter image

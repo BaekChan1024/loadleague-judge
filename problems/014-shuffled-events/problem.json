@@ -1,0 +1,38 @@
+{
+  "id": "014-shuffled-events",
+  "version": 1,
+  "title": "뒤바뀌어 오는 이벤트",
+  "app": {
+    "instances": 2,
+    "cpus": 0.5,
+    "memory_mb": 384,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 120
+  },
+  "parts": [
+    {
+      "name": "db",
+      "kind": "postgres",
+      "image": "postgres:17-alpine",
+      "cpus": 0.5,
+      "memory_mb": 512
+    }
+  ],
+  "request_timeout_ms": 3000,
+  "max_in_flight": 4000,
+  "rules": [
+    {"id": "R1", "text": "모든 요청에 설계서에 적힌 형식으로 답한다"},
+    {"id": "R2", "text": "name 과 price 는 받은 이벤트 가운데 그 값을 정한 가장 새 이벤트의 값이다. 이벤트에 200 으로 답한 뒤 1초 안에 보인다"},
+    {"id": "R3", "text": "sold 는 받은 판매 이벤트의 quantity 를 이벤트마다 한 번씩만 더한 값이다. 이벤트에 200 으로 답한 뒤 1초 안에 보인다"},
+    {"id": "R4", "text": "등록된 상품만 보인다. CREATED 를 받기 전에는 404 이고, 삭제된 상품은 다시 보이지 않는다"},
+    {"id": "R5", "text": "200 으로 답한 이벤트를 잃어버리지 않는다. 서버가 갑자기 꺼졌다 켜진 뒤에도 모두 반영되어 있다"}
+  ],
+  "levels": [
+    { "level": 1, "rate": 30, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "products": 100, "batch": 20, "crash": 0 } },
+    { "level": 2, "rate": 60, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "products": 200, "batch": 20, "crash": 0 } },
+    { "level": 3, "rate": 120, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "products": 400, "batch": 20, "crash": 1 } },
+    { "level": 4, "rate": 240, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "products": 800, "batch": 20, "crash": 1 } },
+    { "level": 5, "rate": 480, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "products": 1600, "batch": 20, "crash": 1 } }
+  ]
+}
