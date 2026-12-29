@@ -1,6 +1,6 @@
 {
   "id": "010-payment-relay",
-  "version": 1,
+  "version": 2,
   "title": "결제 대행",
   "app": {
     "instances": 2,

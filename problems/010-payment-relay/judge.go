@@ -636,7 +636,8 @@ func (r *run) dueTimes(mk marks) ([]time.Duration, time.Duration) {
 		if rec.state != accepted {
 			continue
 		}
-		due := dueBy(rec.done, units(chargeWithin), gaps) + units(slack)
+		// 여유도 정상인 결제사가 있던 시간으로 센다. 기한이 되는 순간에 결제사가 모두 죽으면, 시계로 센 여유는 아무도 쓸 수 없다.
+		due := dueBy(rec.done, units(chargeWithin)+units(slack), gaps)
 		if mk.crash && due > mk.tCrash {
 			due = max(due, mk.tRestart+units(restartWithin+slack))
 		}

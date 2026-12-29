@@ -228,6 +228,9 @@ func Break(rule, evidence string) Verdict {
 type Violation struct {
 	Rule     string
 	Evidence string
+	// HostFault 가 참이면, 채점한 PC 에 생긴 일 때문에 판정할 수 없다는 뜻이다(채점하는 동안 PC 의 시계가 크게 바뀌었다).
+	// 서버의 잘못이 아니므로 그 단계는 실패가 아니라 무효이고, 다시 잰다. Rule 은 비워 두고 Evidence 는 완성된 문장으로 적는다.
+	HostFault bool
 }
 
 // Env 는 부하 구간 밖에서 문제가 서버를 다룰 때 쓴다.
@@ -241,6 +244,7 @@ type Env interface {
 	RestartApp(ctx context.Context) error
 	// CrashApp 은 서버를 모두 강제로 끈 뒤(SIGKILL) 다시 띄우고 준비될 때까지 기다린다.
 	// 정상 종료와 달리 서버가 하던 일을 마무리할 틈이 없다. 부품은 그대로 둔다.
+	// 다른 고루틴이 Do 로 요청을 보내는 도중에 불러도 된다. 꺼지는 순간에 서버가 처리하고 있던 요청은 응답 없이 끝난다.
 	CrashApp(ctx context.Context) error
 }
 

@@ -16,7 +16,7 @@ const FormatVersion = 3
 const (
 	VerdictPassed  = "passed"
 	VerdictFailed  = "failed"
-	VerdictInvalid = "invalid" // 채점기가 부하를 제때 만들지 못해 판정할 수 없다
+	VerdictInvalid = "invalid" // 채점기가 부하를 제때 만들지 못했거나 PC 에 생긴 일 때문에 판정할 수 없다
 )
 
 // Result 는 채점 한 번의 결과 파일이다.

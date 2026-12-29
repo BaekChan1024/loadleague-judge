@@ -46,8 +46,9 @@ type stack struct {
 	selfID  string // 채점기 자신의 컨테이너. 컨테이너 밖에서 돌리면 비어 있다
 	parts   []instance
 	apps    []instance
-	applied Limits  // 컨테이너를 만든 뒤 Docker 에 다시 물어 읽은 제한
-	factor  float64 // 보정: 문제에 적힌 CPU 개수에 곱하는 값
+	addrMu  sync.RWMutex // apps 의 ip 를 지킨다. 서버를 껐다 켜는 동안에도 다른 고루틴이 요청을 보낼 수 있다
+	applied Limits       // 컨테이너를 만든 뒤 Docker 에 다시 물어 읽은 제한
+	factor  float64      // 보정: 문제에 적힌 CPU 개수에 곱하는 값
 }
 
 // cpus 는 문제에 적힌 CPU 개수에 보정을 곱한 값이다. 컨테이너에 이 값을 건다.
@@ -279,12 +280,16 @@ func (s *stack) refreshAppAddrs(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		s.addrMu.Lock()
 		s.apps[i].ip = c.NetworkSettings.Networks[s.netName].IPAddress
+		s.addrMu.Unlock()
 	}
 	return nil
 }
 
 func (s *stack) targets() []string {
+	s.addrMu.RLock()
+	defer s.addrMu.RUnlock()
 	out := make([]string, len(s.apps))
 	for i, a := range s.apps {
 		out[i] = fmt.Sprintf("http://%s:%d", a.ip, s.meta.App.Port)
@@ -294,6 +299,8 @@ func (s *stack) targets() []string {
 
 // addrs 는 서버들의 "주소:포트" 다.
 func (s *stack) addrs() []string {
+	s.addrMu.RLock()
+	defer s.addrMu.RUnlock()
 	out := make([]string, len(s.apps))
 	for i, a := range s.apps {
 		out[i] = fmt.Sprintf("%s:%d", a.ip, s.meta.App.Port)
@@ -405,15 +412,27 @@ func (s *stack) restartApps(ctx context.Context) (*startFailure, error) {
 }
 
 // crashApps 는 서버를 모두 강제로 끈 뒤 다시 띄운다. 서버는 하던 일을 마무리하지 못한다.
+// 끄는 일은 서버마다 0.1초 남짓 걸린다. 한 대가 꺼지는 동안 다른 서버가 일을 이어받지 않게 한꺼번에 끈다.
 func (s *stack) crashApps(ctx context.Context) (*startFailure, error) {
-	for _, a := range s.apps {
-		if err := s.dc.ContainerKill(ctx, a.id); err != nil {
-			// 이미 꺼져 있는 서버는 끌 수 없다고 Docker 가 오류를 준다. 그것은 끄려던 대로 된 것이다.
-			if c, ierr := s.dc.ContainerInspect(ctx, a.id); ierr == nil && !c.State.Running {
-				continue
-			}
-			return nil, fmt.Errorf("서버를 강제로 끄지 못했습니다: %w", err)
+	errs := make([]error, len(s.apps))
+	var wg sync.WaitGroup
+	for i, a := range s.apps {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = s.dc.ContainerKill(ctx, a.id)
+		}()
+	}
+	wg.Wait()
+	for i, a := range s.apps {
+		if errs[i] == nil {
+			continue
 		}
+		// 이미 꺼져 있는 서버는 끌 수 없다고 Docker 가 오류를 준다. 그것은 끄려던 대로 된 것이다.
+		if c, ierr := s.dc.ContainerInspect(ctx, a.id); ierr == nil && !c.State.Running {
+			continue
+		}
+		return nil, fmt.Errorf("서버를 강제로 끄지 못했습니다: %w", errs[i])
 	}
 	for _, a := range s.apps {
 		if err := s.dc.ContainerStart(ctx, a.id); err != nil {

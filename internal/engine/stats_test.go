@@ -72,7 +72,7 @@ func good() levelStats {
 }
 
 func TestDecidePasses(t *testing.T) {
-	verdict, reasons, again := decide(level, good(), nil, nil)
+	verdict, reasons, again := decide(level, good(), nil, nil, nil)
 	if verdict != VerdictPassed || len(reasons) != 0 || again != retryNone {
 		t.Fatalf("%s %v", verdict, reasons)
 	}
@@ -82,7 +82,7 @@ func TestDecideFailsOnSuccessRateAndP99(t *testing.T) {
 	st := good()
 	st.ok, st.failed, st.timeouts, st.successRate = 990, 10, 10, 0.99
 	st.p99 = 300 * time.Millisecond
-	verdict, reasons, again := decide(level, st, nil, nil)
+	verdict, reasons, again := decide(level, st, nil, nil, nil)
 	if verdict != VerdictFailed || len(reasons) != 2 || again != retryNone {
 		t.Fatalf("%s %v", verdict, reasons)
 	}
@@ -98,7 +98,7 @@ func TestDecideIsInvalidWhenJudgeCouldNotKeepUp(t *testing.T) {
 	st := good()
 	st.lagP99 = maxLagP99 + time.Millisecond
 	st.p99 = 5 * time.Second // 판정하지 않으므로 이유에 나오면 안 된다
-	verdict, reasons, again := decide(level, st, nil, nil)
+	verdict, reasons, again := decide(level, st, nil, nil, nil)
 	if verdict != VerdictInvalid || again != retryInvalid || len(reasons) != 1 || strings.Contains(reasons[0], "기준 200ms") {
 		t.Fatalf("%s %v", verdict, reasons)
 	}
@@ -106,7 +106,7 @@ func TestDecideIsInvalidWhenJudgeCouldNotKeepUp(t *testing.T) {
 
 func TestDecideFailsOnViolationWithoutRemeasuring(t *testing.T) {
 	v := []RuleViolation{{Rule: "R1", Text: "규칙 문장", Count: 3}}
-	verdict, reasons, again := decide(level, good(), v, nil)
+	verdict, reasons, again := decide(level, good(), v, nil, nil)
 	if verdict != VerdictFailed || again != retryNone || len(reasons) != 1 || !strings.Contains(reasons[0], "규칙 R1 위반 3건: 규칙 문장") {
 		t.Fatalf("%s %v", verdict, reasons)
 	}
@@ -117,7 +117,7 @@ func TestDecideIsInvalidWhenJudgeLaggedEvenIfRulesLookBroken(t *testing.T) {
 	st := good()
 	st.lagP99 = time.Second
 	v := []RuleViolation{{Rule: "R2", Text: "규칙 문장", Count: 3}, {Rule: "R6", Text: "다른 규칙", Count: 1}}
-	verdict, reasons, again := decide(level, st, v, nil)
+	verdict, reasons, again := decide(level, st, v, nil, nil)
 	if verdict != VerdictInvalid || again != retryInvalid || len(reasons) != 2 {
 		t.Fatalf("%s %v", verdict, reasons)
 	}
@@ -127,7 +127,7 @@ func TestDecideIsInvalidWhenJudgeLaggedEvenIfRulesLookBroken(t *testing.T) {
 }
 
 func TestDecideFailsWhenServerStopped(t *testing.T) {
-	verdict, reasons, again := decide(level, good(), nil, []string{"서버 1이 부하를 받는 중에 종료됐습니다"})
+	verdict, reasons, again := decide(level, good(), nil, []string{"서버 1이 부하를 받는 중에 종료됐습니다"}, nil)
 	if verdict != VerdictFailed || again != retryNone || len(reasons) != 1 {
 		t.Fatalf("%s %v", verdict, reasons)
 	}
@@ -138,9 +138,28 @@ func TestDecideFailsWhenServerStoppedEvenWhenJudgeLagged(t *testing.T) {
 	st := good()
 	st.lagP99 = time.Second
 	v := []RuleViolation{{Rule: "R1", Text: "규칙 문장", Count: 2}}
-	verdict, reasons, again := decide(level, st, v, []string{"서버 1이 부하를 받는 중에 종료됐습니다"})
+	verdict, reasons, again := decide(level, st, v, []string{"서버 1이 부하를 받는 중에 종료됐습니다"}, nil)
 	if verdict != VerdictFailed || again != retryNone || len(reasons) != 2 {
 		t.Fatalf("%s %v", verdict, reasons)
+	}
+}
+
+// 채점한 PC 의 시계가 바뀌어 판정할 수 없는 단계는 실패가 아니라 무효다. 서버의 잘못이 아니므로 다시 잰다.
+func TestDecideIsInvalidWhenTheHostIsAtFault(t *testing.T) {
+	fault := []string{"채점하는 동안 PC 의 시계가 3.50초 바뀌어, 정한 시각에 보냈는지 확인하지 못했습니다"}
+	verdict, reasons, again := decide(level, good(), nil, nil, fault)
+	if verdict != VerdictInvalid || again != retryInvalid || len(reasons) != 1 || !strings.Contains(reasons[0], "시계가 3.50초 바뀌어") {
+		t.Fatalf("%s %v", verdict, reasons)
+	}
+	v := []RuleViolation{{Rule: "R4", Text: "규칙 문장", Count: 3}}
+	verdict, reasons, again = decide(level, good(), v, nil, fault)
+	if verdict != VerdictInvalid || again != retryInvalid || len(reasons) != 2 || !strings.Contains(reasons[1], "R4 3건") {
+		t.Fatalf("%s %v", verdict, reasons)
+	}
+	// 서버가 꺼졌다면 그것은 서버의 일이다.
+	verdict, _, again = decide(level, good(), nil, []string{"서버 1이 부하를 받는 중에 종료됐습니다"}, fault)
+	if verdict != VerdictFailed || again != retryNone {
+		t.Fatalf("%s", verdict)
 	}
 }
 
@@ -160,7 +179,7 @@ func TestDecideRemeasuresWhenOnlyAFewSecondsWereSlow(t *testing.T) {
 	st := good()
 	st.p99 = 690 * time.Millisecond
 	st.timeline = seconds(10, 6, 7, 8) // 10초 중 3초만 느렸다
-	verdict, reasons, again := decide(level, st, nil, nil)
+	verdict, reasons, again := decide(level, st, nil, nil, nil)
 	if verdict != VerdictFailed || again != retryTransient {
 		t.Fatalf("잠깐 느려진 것은 다시 재야 한다: %s again=%v %v", verdict, again, reasons)
 	}
@@ -173,7 +192,7 @@ func TestDecideDoesNotRemeasureWhenSlowMostOfTheTime(t *testing.T) {
 	st := good()
 	st.p99 = 690 * time.Millisecond
 	st.timeline = seconds(10, 3, 4, 5, 6, 7, 8, 9) // 10초 중 7초가 느렸다
-	if verdict, _, again := decide(level, st, nil, nil); verdict != VerdictFailed || again != retryNone {
+	if verdict, _, again := decide(level, st, nil, nil, nil); verdict != VerdictFailed || again != retryNone {
 		t.Fatalf("계속 느린 서버는 다시 재지 않는다: %s again=%v", verdict, again)
 	}
 }
@@ -194,7 +213,7 @@ func TestDecideDoesNotTreatASlowBurstAsTransient(t *testing.T) {
 	st := good()
 	st.p99 = 1600 * time.Millisecond // 기준 200ms 의 8배
 	st.timeline = seconds(21, 0)
-	verdict, reasons, again := decide(burstLevel, st, nil, nil)
+	verdict, reasons, again := decide(burstLevel, st, nil, nil, nil)
 	if verdict != VerdictFailed || again != retryNone {
 		t.Fatalf("몰린 구간이 크게 느린 것은 다시 재지 않는다: %s again=%v", verdict, again)
 	}
@@ -204,12 +223,12 @@ func TestDecideDoesNotTreatASlowBurstAsTransient(t *testing.T) {
 
 	// 같은 단계라도 몰린 구간은 괜찮고 뒤의 몇 초만 느렸다면 다시 잰다.
 	st.timeline = seconds(21, 9, 10)
-	if _, _, again := decide(burstLevel, st, nil, nil); again != retryTransient {
+	if _, _, again := decide(burstLevel, st, nil, nil, nil); again != retryTransient {
 		t.Fatalf("몰린 구간이 아닌 곳이 잠깐 느려진 것은 다시 재야 한다: %v", again)
 	}
 	// 몰리는 구간이 없는 단계에서는 첫 1초가 느려도 다른 초와 똑같이 본다.
 	st.timeline = seconds(21, 0)
-	if _, _, again := decide(level, st, nil, nil); again != retryTransient {
+	if _, _, again := decide(level, st, nil, nil, nil); again != retryTransient {
 		t.Fatalf("몰리는 구간이 없는 단계의 첫 1초는 잠깐 느려진 것으로 본다: %v", again)
 	}
 }
@@ -258,7 +277,7 @@ func TestDecideRemeasuresWhenTheMissIsSmall(t *testing.T) {
 	}{"성공률이 크게 모자람", short, retryNone})
 
 	for _, c := range cases {
-		verdict, _, again := decide(burstLevel, c.st, nil, nil)
+		verdict, _, again := decide(burstLevel, c.st, nil, nil, nil)
 		if verdict != VerdictFailed || again != c.want {
 			t.Errorf("%s: %s again=%v, %v 여야 한다", c.name, verdict, again, c.want)
 		}

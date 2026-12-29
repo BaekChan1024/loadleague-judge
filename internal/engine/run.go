@@ -54,7 +54,7 @@ type retry uint8
 
 const (
 	retryNone      retry = iota
-	retryInvalid         // 채점기가 요청을 제때 보내지 못했다
+	retryInvalid         // 채점기가 요청을 제때 보내지 못했거나, PC 에 생긴 일 때문에 판정할 수 없다
 	retryTransient       // 잠깐 느려졌다
 	retryMarginal        // 기준을 조금 넘겼다
 )
@@ -309,6 +309,8 @@ func runLevel(ctx context.Context, st *stack, p problem.Problem, lv problem.Leve
 	defer pool.close()
 	targets := st.targets()
 	env := &liveEnv{st: st, hc: hc, timeout: timeout}
+	watch := watchClock()
+	defer watch.stop()
 
 	if err := run.Setup(ctx, env); err != nil {
 		if ctx.Err() != nil {
@@ -363,7 +365,7 @@ func runLevel(ctx context.Context, st *stack, p problem.Problem, lv problem.Leve
 	o := runLoad(ctx, hc, plan)
 	spare.Stop()
 	pool.close()
-	uses := mt.finish(ctx)
+	uses := mt.finish()
 	if ctx.Err() != nil {
 		return lr, retryNone, ctx.Err()
 	}
@@ -396,8 +398,12 @@ func runLevel(ctx context.Context, st *stack, p problem.Problem, lv problem.Leve
 			return lr, retryNone, fmt.Errorf("%d단계의 상태를 확인하다가 채점기가 서버를 껐다 켜지 못했습니다. 서버가 아니라 Docker 쪽의 오류라 판정하지 않습니다: %w", lv.Level, err)
 		}
 	}
-	var unverified []string
+	var unverified, hostFaults []string
 	for _, v := range violations {
+		if v.HostFault {
+			hostFaults = append(hostFaults, v.Evidence)
+			continue
+		}
 		if v.Rule == "" {
 			unverified = append(unverified, v.Evidence)
 			continue
@@ -416,18 +422,21 @@ func runLevel(ctx context.Context, st *stack, p problem.Problem, lv problem.Leve
 		return lr, retryNone, ctx.Err()
 	}
 	lr.Violations = ruleViolations(m, found)
+	if jump := watch.stop(); jump > clockJump && len(lr.Violations) > 0 {
+		hostFaults = append(hostFaults, fmt.Sprintf("채점하는 동안 PC 의 시계가 %.2f초 바뀌었습니다", jump.Seconds()))
+	}
 
 	if crash == nil {
 		crash = st.stopped(ctx, "부하가 끝난 뒤 상태를 확인하는 중에")
 	}
 	if crash != nil {
 		lr.Reasons = append(lr.Reasons, crash.reason)
-	} else if len(unverified) > 0 {
+	} else if len(unverified) > 0 && len(hostFaults) == 0 {
 		// 서버가 꺼진 것이 아닌데도 규칙을 지켰는지 확인하지 못했다. 알 수 없으므로 통과시키지 않는다.
 		lr.Reasons = append(lr.Reasons, unverifiedReason(unverified))
 	}
 	var again retry
-	lr.Verdict, lr.Reasons, again = decide(lv, stats, lr.Violations, lr.Reasons)
+	lr.Verdict, lr.Reasons, again = decide(lv, stats, lr.Violations, lr.Reasons, hostFaults)
 
 	// 무효일 때는 채점기가 늦게 보내고 늦게 받은 것이라, 잰 값이 서버의 성능을 말해 주지 않는다.
 	if lr.Verdict != VerdictInvalid {
@@ -500,14 +509,15 @@ func unverifiedReason(list []string) string {
 	return "부하가 끝난 뒤 규칙을 지켰는지 확인하지 못했습니다: " + said + ". " + unanswered
 }
 
-// decide 는 단계의 통과 여부와 이유, 그리고 다시 재 볼 이유를 정한다. crashes 는 서버가 꺼졌을 때의 이유다.
+// decide 는 단계의 통과 여부와 이유, 그리고 다시 재 볼 이유를 정한다. crashes 는 서버가 꺼졌을 때의 이유이고,
+// hostFaults 는 채점한 PC 에 생긴 일 때문에 판정할 수 없는 이유다(problem.Violation 의 HostFault).
 //
 // 서버 종료는 채점기나 PC 의 상태와 상관없이 실패이고, 다시 재지 않는다.
 // 그 밖의 경우에는 먼저 채점기가 부하를 제때 만들었는지 보고, 만들지 못했으면 판정하지 않는다. 규칙 위반으로 보이는
 // 것이 있어도 같다: 시각으로 따지는 규칙(몇 초 안에, 1초에 몇 번)은 채점기가 멈칫하면 채점기가 잰 시각이 어긋나서
 // 맞는 서버가 어긴 것처럼 보일 수 있다. 정말 어긴 서버라면 다시 쟀을 때도 어긴다.
 // 채점기가 제때 보냈는데 규칙을 어겼다면 실패이고, 다시 재지 않는다.
-func decide(lv problem.Level, st levelStats, violations []RuleViolation, crashes []string) (string, []string, retry) {
+func decide(lv problem.Level, st levelStats, violations []RuleViolation, crashes, hostFaults []string) (string, []string, retry) {
 	reasons := []string{}
 	for _, v := range violations {
 		reasons = append(reasons, fmt.Sprintf("규칙 %s 위반 %s건: %s", v.Rule, comma(v.Count), v.Text))
@@ -515,18 +525,28 @@ func decide(lv problem.Level, st levelStats, violations []RuleViolation, crashes
 	if len(crashes) > 0 {
 		return VerdictFailed, append(reasons, crashes...), retryNone
 	}
+	var invalid []string
 	if st.lagP99 > maxLagP99 {
-		invalid := []string{fmt.Sprintf(
+		invalid = append(invalid, fmt.Sprintf(
 			"채점기가 요청을 제때 보내지 못해 이 단계는 판정하지 않습니다(보내기 지연 p99 %sms, 허용 %dms)",
-			fmtMs(st.lagP99), maxLagP99.Milliseconds())}
+			fmtMs(st.lagP99), maxLagP99.Milliseconds()))
+	}
+	for _, f := range hostFaults {
+		invalid = append(invalid, "서버와 상관없는 일이 생겨 이 단계는 판정하지 않습니다: "+f)
+	}
+	if len(invalid) > 0 {
 		if len(violations) > 0 {
 			seen := make([]string, len(violations))
 			for i, v := range violations {
 				seen[i] = fmt.Sprintf("%s %s건", v.Rule, comma(v.Count))
 			}
+			why := "채점기가 늦은 단계에서는"
+			if len(hostFaults) > 0 {
+				why = "이런 단계에서는"
+			}
 			invalid = append(invalid, fmt.Sprintf(
-				"규칙 위반으로 보이는 응답이 있었지만(%s), 채점기가 늦은 단계에서는 시각이 어긋나 생긴 것일 수 있어 판정에 쓰지 않습니다",
-				strings.Join(seen, ", ")))
+				"규칙 위반으로 보이는 응답이 있었지만(%s), %s 시각이 어긋나 생긴 것일 수 있어 판정에 쓰지 않습니다",
+				strings.Join(seen, ", "), why))
 		}
 		return VerdictInvalid, invalid, retryInvalid
 	}

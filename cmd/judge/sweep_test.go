@@ -16,22 +16,26 @@ func TestEveryProblemPlansEveryLevelForManySeeds(t *testing.T) {
 	if testing.Short() {
 		seeds, full = 8, 2
 	}
-	pick := rand.New(rand.NewPCG(20261226, 1))
-	for _, p := range problem.All() {
+	for n, p := range problem.All() {
 		m := p.Meta()
-		for _, lv := range m.Levels {
-			for k := range seeds {
-				// 작은 수, 그리고 채점기가 실제로 뽑는 범위(53비트)의 수를 섞는다.
-				seed := uint64(k + 1)
-				if k >= 5 {
-					seed = pick.Uint64()>>11 | 1
-				}
-				if err := planOnce(p, lv, seed, k < full); err != nil {
-					t.Errorf("%s %d단계, 씨앗 %d: %v", m.ID, lv.Level, seed, err)
-					break
+		// 문제마다 따로, 함께 돈다. 한 줄로 돌면 문제가 늘수록 go test 의 시간 한도에 가까워진다.
+		t.Run(m.ID, func(t *testing.T) {
+			t.Parallel()
+			pick := rand.New(rand.NewPCG(20261226, uint64(n)))
+			for _, lv := range m.Levels {
+				for k := range seeds {
+					// 작은 수, 그리고 채점기가 실제로 뽑는 범위(53비트)의 수를 섞는다.
+					seed := uint64(k + 1)
+					if k >= 5 {
+						seed = pick.Uint64()>>11 | 1
+					}
+					if err := planOnce(p, lv, seed, k < full); err != nil {
+						t.Errorf("%s %d단계, 씨앗 %d: %v", m.ID, lv.Level, seed, err)
+						break
+					}
 				}
 			}
-		}
+		})
 	}
 }
 

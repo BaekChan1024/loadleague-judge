@@ -94,8 +94,8 @@ type use struct {
 	memoryPeak  *float64 // MB
 }
 
-// usageBetween 은 부하 직전과 직후에 읽은 값, 그리고 구간 중에 읽은 메모리의 최댓값으로 사용량을 낸다.
-// cgroup v2 에는 메모리의 최댓값이 없어서 구간 중에 1초마다 읽어 그중 큰 값을 쓴다.
+// usageBetween 은 부하 직전에 읽은 값과 구간 안에서 마지막으로 읽은 값, 그리고 구간 중에 읽은 메모리의 최댓값으로
+// 사용량을 낸다. cgroup v2 에는 메모리의 최댓값이 없어서 구간 중에 1초마다 읽어 그중 큰 값을 쓴다.
 func usageBetween(begin, end statPoint, peakDuring *float64) use {
 	var u use
 	if elapsed := end.read.Sub(begin.read); !begin.read.IsZero() && !end.read.IsZero() && elapsed > 0 {
@@ -126,10 +126,10 @@ func maxOf(a, b *float64) *float64 {
 	return b
 }
 
-const (
-	meterInterval = time.Second
-	statsTimeout  = 3 * time.Second
-)
+const statsTimeout = 3 * time.Second
+
+// meterInterval 은 부하 구간 중에 사용량을 읽는 간격이다. 테스트에서 줄인다.
+var meterInterval = time.Second
 
 // meter 는 부하 구간 동안 컨테이너의 사용량을 읽는다. 부하를 만드는 쪽과 따로 도는 고루틴에서
 // Docker 소켓에 요청을 보낼 뿐이라, 요청을 보내는 시각에는 끼어들지 않는다.
@@ -137,49 +137,57 @@ type meter struct {
 	dc    *docker.Client
 	ids   []string
 	begin []statPoint
+	quit  context.CancelFunc
+
 	mu    sync.Mutex
-	peaks []*float64 // 바이트
-	stop  chan struct{}
-	done  chan struct{}
+	ended bool        // 부하가 끝났다. 그 뒤에 읽힌 값은 쓰지 않는다
+	last  []statPoint // 구간 안에서 마지막으로 읽은 값
+	peaks []*float64  // 바이트
 }
 
-// startMeter 는 부하 직전의 값을 읽고, 구간 중에 1초마다 메모리를 읽기 시작한다.
+// startMeter 는 부하 직전의 값을 읽고, 구간 중에 1초마다 컨테이너마다 따로 읽기 시작한다.
 func startMeter(ctx context.Context, dc *docker.Client, ids []string) *meter {
-	m := &meter{dc: dc, ids: ids, peaks: make([]*float64, len(ids)), stop: make(chan struct{}), done: make(chan struct{})}
+	ctx, quit := context.WithCancel(ctx)
+	m := &meter{dc: dc, ids: ids, quit: quit, last: make([]statPoint, len(ids)), peaks: make([]*float64, len(ids))}
 	m.begin = m.readAll(ctx)
-	go func() {
-		defer close(m.done)
-		t := time.NewTicker(meterInterval)
-		defer t.Stop()
-		for {
-			select {
-			case <-m.stop:
-				return
-			case <-ctx.Done():
-				return
-			case <-t.C:
-			}
-			for i, id := range m.ids {
-				p := m.read(ctx, id)
-				m.mu.Lock()
-				m.peaks[i] = maxOf(m.peaks[i], p.memory)
-				m.mu.Unlock()
-			}
-		}
-	}()
+	for i, id := range ids {
+		go m.watch(ctx, i, id)
+	}
 	return m
 }
 
-// finish 는 1초마다 읽던 것을 멈추고 부하 직후의 값을 읽어 컨테이너마다 사용량을 낸다. ids 와 같은 순서다.
-func (m *meter) finish(ctx context.Context) []use {
-	close(m.stop)
-	<-m.done
-	end := m.readAll(ctx)
+func (m *meter) watch(ctx context.Context, i int, id string) {
+	t := time.NewTicker(meterInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		p := m.read(ctx, id)
+		m.mu.Lock()
+		if !m.ended && !p.read.IsZero() {
+			m.last[i] = p
+			m.peaks[i] = maxOf(m.peaks[i], p.memory)
+		}
+		m.mu.Unlock()
+	}
+}
+
+// finish 는 읽기를 멈추고, 부하 직전부터 구간 안에서 마지막으로 읽은 값까지의 사용량을 낸다. ids 와 같은 순서다.
+//
+// 아무것도 기다리지 않는다. Docker 에 따라 한 번 읽는 데 1초쯤 걸리고 값도 요청한 지 1초 뒤의 것이라, 여기서 새로 읽으면
+// 두 가지가 어긋난다. 부하가 끝난 뒤의 한가한 시간이 평균에 섞이고, 상태 확인(Verify)이 그만큼 늦게 시작한다.
+// 부하가 끝나는 순간에 서버를 강제로 끄는 문제에서는 그 틈에 서버가 하던 일을 다 마쳐 버린다.
+func (m *meter) finish() []use {
+	m.quit()
 	out := make([]use, len(m.ids))
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.ended = true
 	for i := range m.ids {
-		out[i] = usageBetween(m.begin[i], end[i], m.peaks[i])
+		out[i] = usageBetween(m.begin[i], m.last[i], m.peaks[i])
 	}
 	return out
 }

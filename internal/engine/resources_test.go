@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -276,4 +280,172 @@ func deref(p *float64) any {
 		return nil
 	}
 	return *p
+}
+
+// slowDocker 는 사용량을 한 번 읽는 데 delay 만큼 걸리는 가짜 Docker 다. 값은 답하는 순간의 것이다(실제 Docker 가 그렇다).
+// 컨테이너는 부하 구간 동안 CPU 를 1개씩 쓰고, 부하가 끝난 뒤(idle 이 닫힌 뒤)에는 쓰지 않는다.
+func slowDocker(t *testing.T, delay time.Duration, idle <-chan struct{}) *docker.Client {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "d.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	var once sync.Once
+	var stoppedAt time.Time
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(delay)
+		now := time.Now()
+		used := now.Sub(began)
+		select {
+		case <-idle:
+			once.Do(func() { stoppedAt = now })
+			used = stoppedAt.Sub(began)
+		default:
+		}
+		fmt.Fprintf(w, `{"read":%q,"cpu_stats":{"cpu_usage":{"total_usage":%d},"throttling_data":{"throttled_time":0}},"memory_stats":{"usage":%d,"stats":{"inactive_file":0}}}`,
+			now.UTC().Format(time.RFC3339Nano), used.Nanoseconds(), 100<<20)
+	})}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+	return docker.New(sock)
+}
+
+// 부하가 끝나면 사용량을 새로 읽지 않고 바로 돌아온다. 기다리면 그만큼 상태 확인이 늦어지고, 서버를 강제로 끄는 문제에서는
+// 서버가 하던 일을 다 마친 뒤에 끄게 된다.
+func TestMeterFinishesWithoutWaitingForDocker(t *testing.T) {
+	defer func(d time.Duration) { meterInterval = d }(meterInterval)
+	meterInterval = 100 * time.Millisecond
+	idle := make(chan struct{})
+	dc := slowDocker(t, 300*time.Millisecond, idle)
+	m := startMeter(context.Background(), dc, []string{"a", "b", "c"})
+	time.Sleep(1500 * time.Millisecond) // 부하 구간
+	close(idle)
+	began := time.Now()
+	uses := m.finish()
+	if took := time.Since(began); took > 100*time.Millisecond {
+		t.Fatalf("finish 가 %v 걸렸다. 읽는 중이던 것(0.3초)을 기다리면 안 된다", took)
+	}
+	for i, u := range uses {
+		if u.cpuAvg == nil || *u.cpuAvg < 0.9 || *u.cpuAvg > 1.1 {
+			t.Errorf("%d번: 구간 동안 CPU 를 1개 썼는데 평균이 %v 이다", i, u.cpuAvg)
+		}
+		if u.memoryPeak == nil || *u.memoryPeak != 100 {
+			t.Errorf("%d번: 메모리 최댓값이 %v 이다", i, u.memoryPeak)
+		}
+	}
+}
+
+// 끝난 뒤에 돌아온 값은 쓰지 않는다. 한 번도 읽지 못했으면 0 이 아니라 "재지 못함"이다.
+func TestMeterDropsReadingsThatArriveAfterTheLoad(t *testing.T) {
+	defer func(d time.Duration) { meterInterval = d }(meterInterval)
+	meterInterval = 10 * time.Millisecond
+	idle := make(chan struct{})
+	dc := slowDocker(t, 400*time.Millisecond, idle)
+	m := startMeter(context.Background(), dc, []string{"a"})
+	time.Sleep(100 * time.Millisecond) // 첫 읽기가 아직 돌아오지 않았다
+	uses := m.finish()
+	time.Sleep(500 * time.Millisecond)
+	if uses[0].cpuAvg != nil || uses[0].throttledMs != nil {
+		t.Fatalf("읽지 못했는데 값이 있다: %+v", uses[0])
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.last[0].read.IsZero() {
+		t.Fatal("부하가 끝난 뒤에 돌아온 값을 적었다")
+	}
+}
+
+// 서버 두 대를 강제로 끌 때는 한꺼번에 끈다. 한 대씩 끄면 먼저 꺼진 서버의 일을 다른 서버가 이어받을 틈이 생긴다.
+func TestCrashKillsEveryServerAtOnce(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "d.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var killing, most atomic.Int32
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/kill") {
+			w.WriteHeader(http.StatusInternalServerError) // 끄는 것만 본다. 다시 띄우는 데서 멈춘다
+			io.WriteString(w, `{"message":"여기까지"}`)
+			return
+		}
+		if n := killing.Add(1); n > most.Load() {
+			most.Store(n)
+		}
+		time.Sleep(200 * time.Millisecond)
+		killing.Add(-1)
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+
+	s := &stack{dc: docker.New(sock), apps: []instance{{id: "a"}, {id: "b"}}}
+	if _, err := s.crashApps(context.Background()); err == nil || !strings.Contains(err.Error(), "다시 시작하지 못했습니다") {
+		t.Fatalf("err=%v", err)
+	}
+	if most.Load() != 2 {
+		t.Fatalf("동시에 끈 서버가 %d대다. 두 대를 한꺼번에 꺼야 한다", most.Load())
+	}
+}
+
+// 요청을 보내는 도중에 서버를 껐다 켜면, 서버의 주소를 읽는 일과 다시 적는 일이 겹친다. 경쟁이 있으면 -race 가 알려 준다.
+func TestRequestsMayFlyWhileServersRestart(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") }))
+	defer app.Close()
+	_, port, err := net.SplitHostPort(app.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(t.TempDir(), "d.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/json") {
+			io.WriteString(w, `{"State":{"Running":true},"NetworkSettings":{"Networks":{"net":{"IPAddress":"127.0.0.1"}}}}`)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent) // 끄고 띄우는 것은 늘 된다
+	})}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+
+	meta := testProblem{}.Meta()
+	if _, err := fmt.Sscan(port, &meta.App.Port); err != nil {
+		t.Fatal(err)
+	}
+	env := &liveEnv{
+		st:      &stack{dc: docker.New(sock), meta: meta, netName: "net", apps: []instance{{id: "a", ip: "127.0.0.1"}, {id: "b", ip: "127.0.0.1"}}},
+		hc:      app.Client(),
+		timeout: time.Second,
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					env.Do(context.Background(), problem.Request{Instance: -1, Path: "/"})
+				}
+			}
+		}()
+	}
+	for range 5 {
+		if err := env.CrashApp(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if resp := env.Do(context.Background(), problem.Request{Instance: 1, Path: "/"}); resp.Status != http.StatusOK {
+		t.Fatalf("다시 뜬 서버에 보낸 요청이 %d, %v 로 끝났다", resp.Status, resp.Err)
+	}
 }
