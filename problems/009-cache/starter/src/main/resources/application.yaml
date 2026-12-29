@@ -1,0 +1,6 @@
+server:
+  port: ${PORT:8080}
+
+# 원본의 주소. 채점기가 환경 변수 ORIGIN_URL 로 넘겨준다.
+origin:
+  url: ${ORIGIN_URL:http://localhost:9001}

@@ -1,0 +1,46 @@
+{
+  "id": "011-order-events",
+  "version": 1,
+  "title": "주문 이벤트 전달",
+  "app": {
+    "instances": 2,
+    "cpus": 0.5,
+    "memory_mb": 384,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 120
+  },
+  "parts": [
+    {
+      "name": "db",
+      "kind": "postgres",
+      "image": "postgres:17-alpine",
+      "cpus": 0.5,
+      "memory_mb": 512
+    }
+  ],
+  "stubs": [
+    {
+      "name": "receiver",
+      "title": "이벤트를 받는 서비스",
+      "port": 9001
+    }
+  ],
+  "request_timeout_ms": 3000,
+  "max_in_flight": 4000,
+  "rules": [
+    {"id": "R1", "text": "모든 요청에 설계서에 적힌 형식으로 답한다. 한 주문에서 결제와 취소는 하나만 성공한다. 이벤트의 내용은 주문과 맞는다"},
+    {"id": "R2", "text": "성공한 변경의 이벤트는 반드시 전달된다. 받는 쪽이 정상이면 2초 안에, 받는 쪽이 정상이 아니었다면 정상이 된 뒤 10초 안에 전달된다. 서버가 갑자기 꺼졌다 켜진 경우에는 다시 준비된 뒤 10초 안이면 된다"},
+    {"id": "R3", "text": "일어나지 않은 변경의 이벤트를 보내지 않는다"},
+    {"id": "R4", "text": "한 주문의 이벤트는 순서대로 전달된다. seq 1 이 전달되기 전에는 seq 2 를 보내지 않는다"},
+    {"id": "R5", "text": "같은 이벤트는 언제나 같은 eventId 로 보내고, 다른 이벤트는 다른 eventId 로 보낸다"},
+    {"id": "R6", "text": "같은 이벤트를 1초에 3번 넘게 보내지 않는다. 받는 쪽이 어떻게 답하든, 답이 없어도 같다"}
+  ],
+  "levels": [
+    { "level": 1, "rate": 30, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 500, "params": { "down_sec": 2, "slow_sec": 0, "crash": 0 } },
+    { "level": 2, "rate": 60, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 500, "params": { "down_sec": 2, "slow_sec": 3, "crash": 0 } },
+    { "level": 3, "rate": 120, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 500, "params": { "down_sec": 2, "slow_sec": 3, "crash": 1 } },
+    { "level": 4, "rate": 180, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 500, "params": { "down_sec": 2, "slow_sec": 3, "crash": 1 } },
+    { "level": 5, "rate": 240, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 500, "params": { "down_sec": 2, "slow_sec": 3, "crash": 1 } }
+  ]
+}

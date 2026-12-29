@@ -1,0 +1,38 @@
+{
+  "id": "007-job-queue",
+  "version": 1,
+  "title": "작업 큐",
+  "app": {
+    "instances": 2,
+    "cpus": 0.5,
+    "memory_mb": 384,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 120
+  },
+  "parts": [
+    {
+      "name": "db",
+      "kind": "postgres",
+      "image": "postgres:17-alpine",
+      "cpus": 0.5,
+      "memory_mb": 512
+    }
+  ],
+  "request_timeout_ms": 3000,
+  "max_in_flight": 4000,
+  "rules": [
+    {"id": "R1", "text": "모든 요청에 설계서에 적힌 형식으로 답한다. 내주는 작업의 payload 는 넣은 그대로다"},
+    {"id": "R2", "text": "받은 작업을 잃어버리지 않는다. 넣은 작업은 끝날 때까지 언젠가 일꾼에게 나간다. 서버를 껐다 켠 뒤에도 같다"},
+    {"id": "R3", "text": "한 작업을 두 일꾼에게 동시에 빌려주지 않는다. 빌려준 지 2초가 지나지 않은 작업은 다시 내주지 않는다"},
+    {"id": "R4", "text": "빌려준 지 2초 안에 온 알림에는 DONE, 지난 뒤에 온 알림에는 EXPIRED 로 답한다"},
+    {"id": "R5", "text": "끝난 작업은 다시 내주지 않는다"}
+  ],
+  "levels": [
+    {"level": 1, "rate": 60, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": {"workers": 4}},
+    {"level": 2, "rate": 150, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": {"workers": 8}},
+    {"level": 3, "rate": 300, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": {"workers": 16}},
+    {"level": 4, "rate": 600, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": {"workers": 32}},
+    {"level": 5, "rate": 1200, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": {"workers": 64}}
+  ]
+}

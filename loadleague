@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# loadleague 채점기를 실행한다. 준비물은 Docker 하나다.
+#
+#   ./loadleague run 000-warmup --image my-server
+#   ./loadleague list
+#   ./loadleague build        채점기 이미지를 다시 만든다 (채점기 코드를 직접 고쳤을 때)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+IMAGE="${LOADLEAGUE_JUDGE_IMAGE:-loadleague-judge:dev}"
+RESULTS="${LOADLEAGUE_RESULTS:-$PWD/results}"
+
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker 가 실행 중이 아닙니다. Docker 를 켠 뒤 다시 실행해 주세요." >&2
+  exit 1
+fi
+
+# 채점기 버전은 이 저장소의 커밋이다. 결과 파일에 남는다.
+# 저장소를 새로 받아 커밋이 바뀌면 이미지를 알아서 다시 만든다.
+version="dev"
+if git -C "$ROOT" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+  version="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
+fi
+built="$(docker image inspect -f '{{ index .Config.Labels "loadleague.version" }}' "$IMAGE" 2>/dev/null || true)"
+
+if [ "${1:-}" = "build" ] || [ "$built" != "$version" ]; then
+  if [ "${1:-}" != "build" ]; then
+    echo "채점기 이미지를 만듭니다($version). 처음에는 몇 분 걸릴 수 있습니다." >&2
+  fi
+  docker build -q --build-arg "VERSION=$version" -t "$IMAGE" "$ROOT" >/dev/null
+  if [ "${1:-}" = "build" ]; then
+    echo "채점기 이미지를 만들었습니다($version)."
+    exit 0
+  fi
+fi
+
+mkdir -p "$RESULTS"
+tty=()
+if [ -t 1 ]; then
+  tty=(-t)
+fi
+# 채점기는 Docker 소켓으로 제출 서버 컨테이너를 띄우고 내린다.
+exec docker run --rm ${tty[@]+"${tty[@]}"} \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$RESULTS:/results" \
+  -e "LOADLEAGUE_RESULTS_HOST=$RESULTS" \
+  "$IMAGE" "$@"

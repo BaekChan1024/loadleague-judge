@@ -1,0 +1,113 @@
+{
+  "id": "001-coupon",
+  "version": 1,
+  "title": "선착순 쿠폰",
+  "app": {
+    "instances": 2,
+    "cpus": 0.5,
+    "memory_mb": 384,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 120
+  },
+  "parts": [
+    {
+      "name": "db",
+      "kind": "postgres",
+      "image": "postgres:17-alpine",
+      "cpus": 0.5,
+      "memory_mb": 512
+    }
+  ],
+  "request_timeout_ms": 3000,
+  "max_in_flight": 4000,
+  "rules": [
+    {
+      "id": "R1",
+      "text": "모든 요청에 설계서에 적힌 형식으로 답한다"
+    },
+    {
+      "id": "R2",
+      "text": "발급된 쿠폰은 수량을 넘지 않는다"
+    },
+    {
+      "id": "R3",
+      "text": "한 사람은 한 장만 받는다. 이미 받은 사람이 다시 요청하면 ALREADY_ISSUED 로 답한다"
+    },
+    {
+      "id": "R4",
+      "text": "응답은 사실과 같다. ISSUED 로 답한 사람은 서버를 껐다 켠 뒤에도 쿠폰을 갖고 있고, SOLD_OUT 으로 답한 사람은 갖고 있지 않다"
+    },
+    {
+      "id": "R5",
+      "text": "수량이 남아 있는 동안에는 SOLD_OUT 으로 답하지 않는다"
+    }
+  ],
+  "levels": [
+    {
+      "level": 1,
+      "burst": 100,
+      "rate": 50,
+      "duration_sec": 20,
+      "warmup_sec": 5,
+      "min_success_rate": 0.999,
+      "max_p99_ms": 1000,
+      "params": {
+        "users": 1000,
+        "quantity": 50
+      }
+    },
+    {
+      "level": 2,
+      "burst": 200,
+      "rate": 100,
+      "duration_sec": 20,
+      "warmup_sec": 5,
+      "min_success_rate": 0.999,
+      "max_p99_ms": 1000,
+      "params": {
+        "users": 2000,
+        "quantity": 100
+      }
+    },
+    {
+      "level": 3,
+      "burst": 500,
+      "rate": 200,
+      "duration_sec": 20,
+      "warmup_sec": 5,
+      "min_success_rate": 0.999,
+      "max_p99_ms": 1000,
+      "params": {
+        "users": 4090,
+        "quantity": 250
+      }
+    },
+    {
+      "level": 4,
+      "burst": 1000,
+      "rate": 400,
+      "duration_sec": 20,
+      "warmup_sec": 5,
+      "min_success_rate": 0.999,
+      "max_p99_ms": 1000,
+      "params": {
+        "users": 8180,
+        "quantity": 500
+      }
+    },
+    {
+      "level": 5,
+      "burst": 2000,
+      "rate": 800,
+      "duration_sec": 20,
+      "warmup_sec": 5,
+      "min_success_rate": 0.999,
+      "max_p99_ms": 1000,
+      "params": {
+        "users": 16360,
+        "quantity": 1000
+      }
+    }
+  ]
+}

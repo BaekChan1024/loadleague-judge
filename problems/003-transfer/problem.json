@@ -1,0 +1,38 @@
+{
+  "id": "003-transfer",
+  "version": 1,
+  "title": "계좌 이체",
+  "app": {
+    "instances": 2,
+    "cpus": 0.5,
+    "memory_mb": 384,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 120
+  },
+  "parts": [
+    {
+      "name": "db",
+      "kind": "postgres",
+      "image": "postgres:17-alpine",
+      "cpus": 0.5,
+      "memory_mb": 512
+    }
+  ],
+  "request_timeout_ms": 3000,
+  "max_in_flight": 4000,
+  "rules": [
+    {"id": "R1", "text": "모든 요청에 설계서에 적힌 형식으로 답한다"},
+    {"id": "R2", "text": "잔액은 0 아래로 내려가지 않는다"},
+    {"id": "R3", "text": "돈은 생기거나 사라지지 않는다. GET /accounts 한 번의 응답 안에서 잔액의 합은 언제나 처음과 같다"},
+    {"id": "R4", "text": "응답은 사실과 같다. OK 로 답한 이체는 두 계좌에 반영돼 있고, INSUFFICIENT 로 답한 이체는 반영돼 있지 않다. 서버를 껐다 켠 뒤에도 같다"},
+    {"id": "R5", "text": "잔액이 충분한 이체에 INSUFFICIENT 로 답하지 않는다"}
+  ],
+  "levels": [
+    { "level": 1, "rate": 50, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "accounts": 100 } },
+    { "level": 2, "rate": 100, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "accounts": 150 } },
+    { "level": 3, "rate": 200, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "accounts": 200 } },
+    { "level": 4, "rate": 300, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "accounts": 225 } },
+    { "level": 5, "rate": 400, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "accounts": 250 } }
+  ]
+}

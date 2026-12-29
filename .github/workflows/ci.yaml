@@ -1,0 +1,166 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  judge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+      - name: Format
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race -count=1 ./...
+      - name: Build the judge image
+        run: docker build -t loadleague-judge:ci .
+      - name: The image lists the problems
+        run: docker run --rm loadleague-judge:ci list
+
+  # README 의 "해 보기"를 리눅스에서 그대로 따라 한다: 출발용 서버를 이미지로 만들고 채점한다.
+  # 실행기는 CPU 가 적어서 1단계만 돌린다. 끝까지 돌고 결과 파일이 제대로 나오는지를 본다.
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show the machine
+        run: |
+          echo "cpus: $(nproc)"
+          free -m | sed -n '1,2p'
+          docker version --format 'docker {{.Server.Version}}'
+      - name: Warm-up problem, as the README says
+        run: |
+          time docker build -q -t my-warmup problems/000-warmup/starter
+          ./loadleague run 000-warmup --image my-warmup --level 1 --note "GitHub Actions"
+          python3 - <<'PY'
+          import json
+          result = json.load(open('results/000-warmup.json'))
+          level = result['levels'][0]
+          print(level['verdict'], level['attempts'], level['reasons'], level.get('latency_ms'), level.get('lag_ms'))
+          print(result['machine'])
+          # 출발용 서버는 고치지 않아도 통과한다.
+          assert result['passed_level'] == 1, level
+          # 보정을 결과에 남기고, 보정을 곱한 제한을 건다. 부하 구간에 쓴 자원이 그 제한 안이다.
+          assert result['format'] == 3, result['format']
+          cal = result['calibration']
+          print('CALIBRATION', json.dumps(cal))
+          assert cal['version'] == 1 and cal['reference_cost_us'] == 1100, cal
+          # 이 PC 의 값은 구간마다 잰 값 가운데 가장 작은 값이다. 끝난 뒤 다시 잰 값은 그보다 15% 넘게 작지 않다.
+          assert cal['host_cost_us'] == min(cal['samples_us']), cal
+          assert cal['recheck_cost_us'] >= cal['host_cost_us'] * 0.85, cal
+          factor = cal['factor']
+          assert 0.25 <= factor <= 1, cal
+          limits = result['limits']
+          assert limits['app']['instances'] == 1 and limits['app']['memory_mb'] == 256 and limits['parts'] == [], limits
+          assert abs(limits['app']['cpus'] - 1 * factor) <= 0.005, limits
+          print(level['resources'])
+          cpu = level['resources']['app'][0]['cpu_avg']
+          assert cpu is not None and cpu <= limits['app']['cpus'] * 1.1, level['resources']
+          PY
+      - name: Coupon problem (two servers and a database)
+        run: |
+          time docker build -q -t my-coupon problems/001-coupon/starter
+          ./loadleague run 001-coupon --image my-coupon --level 1
+          python3 - <<'PY'
+          import json
+          result = json.load(open('results/001-coupon.json'))
+          level = result['levels'][0]
+          print(level['verdict'], level['attempts'], level['reasons'])
+          print([(v['rule'], v['count']) for v in level['violations']], level.get('latency_ms'), level.get('lag_ms'))
+          # 서버 두 대와 데이터베이스가 떴고 부하까지 넣었다.
+          assert level['startup_ms'] > 0 and level.get('requests'), level
+          # 출발용 서버는 동시에 들어온 요청에서 규칙을 어긴다. 떨어졌다면 이유가 결과에 있어야 한다.
+          assert level['verdict'] in ('passed', 'failed', 'invalid'), level['verdict']
+          assert level['verdict'] == 'passed' or level['reasons'], level
+          # 보정을 결과에 남기고, 보정을 곱한 제한을 건다. 부하 구간에 쓴 자원이 그 제한 안이다.
+          assert result['format'] == 3, result['format']
+          cal = result['calibration']
+          print('CALIBRATION', json.dumps(cal))
+          assert cal['version'] == 1 and cal['reference_cost_us'] == 1100, cal
+          # 이 PC 의 값은 구간마다 잰 값 가운데 가장 작은 값이다. 끝난 뒤 다시 잰 값은 그보다 15% 넘게 작지 않다.
+          assert cal['host_cost_us'] == min(cal['samples_us']), cal
+          assert cal['recheck_cost_us'] >= cal['host_cost_us'] * 0.85, cal
+          factor = cal['factor']
+          assert 0.25 <= factor <= 1, cal
+          limits = result['limits']
+          assert limits['app']['instances'] == 2 and limits['app']['memory_mb'] == 384, limits
+          assert abs(limits['app']['cpus'] - 0.5 * factor) <= 0.005, limits
+          assert [(p['name'], p['memory_mb']) for p in limits['parts']] == [('db', 512)], limits
+          assert abs(limits['parts'][0]['cpus'] - 0.5 * factor) <= 0.005, limits
+          print(level['resources'])
+          apps = level['resources']['app']
+          assert len(apps) == 2 and [p['name'] for p in level['resources']['parts']] == ['db'], level['resources']
+          for app in apps:
+              assert app['cpu_avg'] is not None and app['cpu_avg'] <= limits['app']['cpus'] * 1.1, level['resources']
+          PY
+
+  # 나머지 문제들도 README 대로 해 본다: 출발용 서버를 이미지로 만들고 1단계를 채점해, 끝까지 돌고 결과 파일이 제대로 나오는지 본다.
+  # 채점기가 바깥 서비스를 흉내 내는 문제(009, 010, 011)에서는 그 서비스와 서버가 리눅스에서도 이어지는지를 함께 본다.
+  # 문제가 열이라 시간이 든다. main 이 아닌 브랜치에 올렸을 때와 PR, 손으로 돌릴 때만 돈다. main 에 합쳐진 뒤에는 다시 돌지 않는다.
+  problems:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        problem:
+          - 002-payment-retry
+          - 003-transfer
+          - 004-seat-hold
+          - 005-waiting-room
+          - 006-rate-limit
+          - 007-job-queue
+          - 008-leaderboard
+          - 009-cache
+          - 010-payment-relay
+          - 011-order-events
+    steps:
+      - uses: actions/checkout@v4
+      - name: Starter image
+        run: time docker build -q -t my-server problems/${{ matrix.problem }}/starter
+      - name: Level 1
+        env:
+          PROBLEM: ${{ matrix.problem }}
+        run: |
+          ./loadleague run "$PROBLEM" --image my-server --level 1
+          python3 - <<'PY'
+          import json, os
+          problem = os.environ['PROBLEM']
+          meta = json.load(open(f'problems/{problem}/problem.json'))
+          result = json.load(open(f'results/{problem}.json'))
+          level = result['levels'][0]
+          print(level['verdict'], level['attempts'], level['reasons'])
+          print([(v['rule'], v['count'], v['evidence'][:1]) for v in level['violations']], level.get('latency_ms'), level.get('lag_ms'))
+          # 서버와 함께 뜨는 것이 모두 떴고 부하까지 넣었다.
+          assert result['problem']['id'] == problem and result['format'] == 3, result['problem']
+          assert level['startup_ms'] > 0 and level.get('requests'), level
+          # 출발용 서버는 규칙을 어기게 만들어져 있다. 떨어졌다면 이유가 결과에 있어야 한다.
+          assert level['verdict'] in ('passed', 'failed', 'invalid'), level['verdict']
+          assert level['verdict'] == 'passed' or level['reasons'], level
+          # 문제에 적힌 제한에 보정을 곱한 값이 걸렸다.
+          factor = result['calibration']['factor']
+          limits = result['limits']
+          app = meta['app']
+          assert limits['app']['instances'] == app['instances'] and limits['app']['memory_mb'] == app['memory_mb'], limits
+          assert abs(limits['app']['cpus'] - app['cpus'] * factor) <= 0.005, limits
+          want = [(part['name'], part['memory_mb']) for part in meta.get('parts', [])]
+          assert [(part['name'], part['memory_mb']) for part in limits['parts']] == want, limits
+          assert len(level['resources']['app']) == app['instances'], level['resources']
+          # 바깥 서비스를 채점기가 흉내 내는 문제: 출발용 서버는 그 서비스가 있어야 드러나는 규칙을 어긴다.
+          # 서버가 그 서비스에 닿지 못했다면 규칙 위반이 아니라 서버 오류로만 떨어졌을 것이다.
+          if meta.get('stubs') and level['verdict'] != 'invalid':
+              assert any(v['count'] > 0 for v in level['violations']), level
+          PY
+

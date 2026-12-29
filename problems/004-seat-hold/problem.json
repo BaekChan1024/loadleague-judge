@@ -1,0 +1,38 @@
+{
+  "id": "004-seat-hold",
+  "version": 1,
+  "title": "좌석 선점",
+  "app": {
+    "instances": 2,
+    "cpus": 0.5,
+    "memory_mb": 384,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 120
+  },
+  "parts": [
+    {
+      "name": "db",
+      "kind": "postgres",
+      "image": "postgres:17-alpine",
+      "cpus": 0.5,
+      "memory_mb": 512
+    }
+  ],
+  "request_timeout_ms": 3000,
+  "max_in_flight": 4000,
+  "rules": [
+    {"id": "R1", "text": "모든 요청에 설계서에 적힌 형식으로 답한다"},
+    {"id": "R2", "text": "선점이 살아 있거나 이미 팔린 좌석을 다른 선점에 내주지 않는다"},
+    {"id": "R3", "text": "선점은 2초 동안 유효하다. 그 안에 온 확정에는 CONFIRMED, 지난 뒤에 온 확정에는 EXPIRED 로 답한다"},
+    {"id": "R4", "text": "선점이 끝난 좌석은 곧바로 다시 선점할 수 있다. 막고 있는 선점이 없고 팔리지도 않은 좌석에 TAKEN 으로 답하지 않는다"},
+    {"id": "R5", "text": "한 좌석은 한 사람에게만 팔린다. CONFIRMED 로 답한 좌석은 서버를 껐다 켠 뒤에도 그 사람 것이다"}
+  ],
+  "levels": [
+    { "level": 1, "burst": 100, "rate": 50, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "seats": 300 } },
+    { "level": 2, "burst": 200, "rate": 100, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "seats": 600 } },
+    { "level": 3, "burst": 400, "rate": 200, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "seats": 1200 } },
+    { "level": 4, "burst": 600, "rate": 300, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "seats": 1800 } },
+    { "level": 5, "burst": 800, "rate": 400, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "seats": 2400 } }
+  ]
+}

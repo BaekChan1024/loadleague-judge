@@ -1,0 +1,39 @@
+{
+  "id": "005-waiting-room",
+  "version": 1,
+  "title": "대기열",
+  "app": {
+    "instances": 2,
+    "cpus": 0.5,
+    "memory_mb": 384,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 120
+  },
+  "parts": [
+    {
+      "name": "db",
+      "kind": "postgres",
+      "image": "postgres:17-alpine",
+      "cpus": 0.5,
+      "memory_mb": 512
+    }
+  ],
+  "request_timeout_ms": 3000,
+  "max_in_flight": 4000,
+  "rules": [
+    {"id": "R1", "text": "모든 요청에 설계서에 적힌 형식으로 답한다. 번호표의 상태는 뒤로 돌아가지 않는다"},
+    {"id": "R2", "text": "동시에 ACTIVE 인 사람은 capacity 를 넘지 않는다"},
+    {"id": "R3", "text": "먼저 번호표를 받은 사람이 먼저 들어간다"},
+    {"id": "R4", "text": "들어갈 자리가 있는데 기다리게 하지 않는다. 자리가 나면 1초 안에 맨 앞사람이 ACTIVE 가 된다"},
+    {"id": "R5", "text": "ahead 는 내 앞에서 기다리는 사람 수와 맞고, 물을 때마다 같거나 줄어든다"},
+    {"id": "R6", "text": "서버를 껐다 켠 뒤에도 번호표의 상태와 순서가 그대로다"}
+  ],
+  "levels": [
+    { "level": 1, "burst": 50, "rate": 100, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "people": 250, "capacity": 10 } },
+    { "level": 2, "burst": 100, "rate": 150, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "people": 400, "capacity": 15 } },
+    { "level": 3, "burst": 200, "rate": 200, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "people": 600, "capacity": 20 } },
+    { "level": 4, "burst": 300, "rate": 250, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "people": 800, "capacity": 25 } },
+    { "level": 5, "burst": 400, "rate": 300, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 1000, "params": { "people": 1000, "capacity": 30 } }
+  ]
+}

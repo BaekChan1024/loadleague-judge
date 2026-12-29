@@ -1,0 +1,35 @@
+{
+  "id": "009-cache",
+  "version": 1,
+  "title": "느린 원본과 캐시",
+  "app": {
+    "instances": 2,
+    "cpus": 0.5,
+    "memory_mb": 384,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 120
+  },
+  "parts": [],
+  "stubs": [
+    {
+      "name": "origin",
+      "title": "원본 서버",
+      "port": 9001
+    }
+  ],
+  "request_timeout_ms": 3000,
+  "max_in_flight": 8000,
+  "rules": [
+    {"id": "R1", "text": "모든 요청에 설계서에 적힌 형식으로 답한다. 있는 상품의 값은 원본이 준 그대로이고, 없는 상품에는 404 로 답한다"},
+    {"id": "R2", "text": "응답은 길어야 2초 전의 값이다. 원본이 죽어 있는 동안과 살아난 뒤 2초까지는 10초 전의 값까지 된다"},
+    {"id": "R3", "text": "상품 하나에 대해, 어느 2초 동안에도 원본을 4번 넘게 부르지 않는다"}
+  ],
+  "levels": [
+    { "level": 1, "burst": 50, "rate": 100, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 300, "params": { "products": 1000, "down_sec": 0 } },
+    { "level": 2, "burst": 100, "rate": 300, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 300, "params": { "products": 5000, "down_sec": 0 } },
+    { "level": 3, "burst": 150, "rate": 600, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 300, "params": { "products": 10000, "down_sec": 3 } },
+    { "level": 4, "burst": 200, "rate": 1000, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 300, "params": { "products": 20000, "down_sec": 3 } },
+    { "level": 5, "burst": 300, "rate": 1500, "duration_sec": 20, "warmup_sec": 5, "min_success_rate": 0.999, "max_p99_ms": 300, "params": { "products": 50000, "down_sec": 5 } }
+  ]
+}

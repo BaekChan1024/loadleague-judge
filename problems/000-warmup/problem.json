@@ -1,0 +1,26 @@
+{
+  "id": "000-warmup",
+  "version": 1,
+  "title": "몸풀기: 더하기 서버",
+  "app": {
+    "instances": 1,
+    "cpus": 1.0,
+    "memory_mb": 256,
+    "port": 8080,
+    "health_path": "/health",
+    "start_timeout_sec": 60
+  },
+  "request_timeout_ms": 2000,
+  "max_in_flight": 1000,
+  "rules": [
+    {
+      "id": "R1",
+      "text": "GET /add?a=A&b=B 는 상태 200과 함께 A+B를 십진수로 돌려준다"
+    }
+  ],
+  "levels": [
+    { "level": 1, "rate": 50, "duration_sec": 10, "warmup_sec": 3, "min_success_rate": 0.999, "max_p99_ms": 200 },
+    { "level": 2, "rate": 200, "duration_sec": 10, "warmup_sec": 3, "min_success_rate": 0.999, "max_p99_ms": 200 },
+    { "level": 3, "rate": 500, "duration_sec": 10, "warmup_sec": 3, "min_success_rate": 0.999, "max_p99_ms": 200 }
+  ]
+}
